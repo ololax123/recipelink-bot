@@ -1,0 +1,20 @@
+services:
+  recipelink-bot:
+    image: ghcr.io/ololax123/recipelink-bot:latest   # from the GitHub pipeline
+    # build: .                                           # or build locally instead
+    container_name: recipelink-bot
+    restart: unless-stopped
+    environment:
+      SIGNAL_BACKEND: rest                         # rest = bbernhard/signal-cli-rest-api, jsonrpc = signal-cli daemon --tcp
+      SIGNAL_URL: http://signal-cli-rest-api:8080  # container name of your signal instance
+      SIGNAL_NUMBER: "+358XXXXXXXXX"               # the account signal-cli is registered as
+      REST_RECEIVE: ws                             # ws if MODE=json-rpc, poll if MODE=normal/native
+      ALLOWED_CHATS: "group.abc123=="              # required: only links from these chats are imported
+      MEALIE_URL: https://mealie.example.com
+      MEALIE_TOKEN: ""                             # Mealie > profile > API tokens (or MEALIE_TOKEN_FILE)
+    networks: [signal]
+
+networks:
+  signal:
+    external: true
+    name: signal_default    # the network your signal-cli container is on (docker network ls)
