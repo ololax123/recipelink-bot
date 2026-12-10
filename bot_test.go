@@ -680,7 +680,7 @@ func TestFramesAlsoWhenTheAIImportFails(t *testing.T) {
 	setup(t)
 	videoTools(t)
 	// the normal import fails, the plain AI import errors, the one with pictures works
-	a := &aiMealie{urlStatus: 400, aiStatus: 500, framesFine: true}
+	a := &aiMealie{urlStatus: 400, aiStatus: 400, framesFine: true}
 	a.serve(t)
 	rec, err := mealie.Import(reel)
 	if err != nil || !rec.Frames || rec.Slug != "from-frames" {
@@ -760,5 +760,78 @@ func TestExtractFramesWithRealFFmpeg(t *testing.T) {
 		if len(f.Data) < 1000 || f.Data[0] != 0xFF || f.Data[1] != 0xD8 {
 			t.Fatalf("%s is not a JPEG", f.Name)
 		}
+	}
+}
+
+// ---------------------------------------------------------------- cost: skip what Mealie already has
+
+func TestExistingRecipeIsNotImportedAgain(t *testing.T) {
+	setup(t)
+	instructions := "Boil."
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/users/self":
+			w.Write([]byte(`{"groupSlug":"home"}`))
+		case r.URL.Path == "/api/recipes" && r.Method == "GET":
+			calls = append(calls, "lookup:"+r.URL.Query().Get("queryFilter"))
+			w.Write([]byte(`{"items":[{"slug":"other","orgURL":"https://www.instagram.com/reel/DfFfQ-vuJzYXX/"},{"slug":"old","orgURL":"` + reel + `?igsh=zzz"}]}`))
+		case r.URL.Path == "/api/recipes/old":
+			w.Write([]byte(`{"name":"Old one","recipeInstructions":[{"text":"` + instructions + `"}]}`))
+		case r.URL.Path == "/api/recipes/create/url":
+			calls = append(calls, "url")
+			w.WriteHeader(201)
+			w.Write([]byte(`"old"`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	cfg.MealieURL = srv.URL
+	cfg.AIFallback = false
+	mealie = &mealieClient{}
+
+	rec, err := mealie.Import(reel + "?igsh=abc&img_index=3")
+	if err != nil || !rec.Existing || rec.Slug != "old" {
+		t.Fatalf("want the existing recipe, got %+v %v", rec, err)
+	}
+	want := `lookup:orgURL LIKE "https://www.instagram.com/reel/DfFfQ-vuJzY%"`
+	if len(calls) != 1 || calls[0] != want {
+		t.Fatalf("calls %v", calls)
+	}
+
+	// an incomplete old import does not count: the link is imported again
+	instructions = noInstructions
+	calls = nil
+	if rec, _ := mealie.Import(reel); rec == nil || rec.Existing || len(calls) != 2 || calls[1] != "url" {
+		t.Fatalf("an incomplete recipe must be retried: %+v %v", rec, calls)
+	}
+
+	cfg.SkipExisting = false
+	instructions = "Boil."
+	calls = nil
+	if rec, _ := mealie.Import(reel); rec == nil || rec.Existing || len(calls) != 1 || calls[0] != "url" {
+		t.Fatalf("SKIP_EXISTING=0 must import without a lookup: %+v %v", rec, calls)
+	}
+
+	f, _ := setup(t)
+	importFn = func(string) (*Recipe, error) {
+		return &Recipe{Slug: "old", Name: "Old one", URL: food + "/g/home/r/old", Existing: true}, nil
+	}
+	handle(groupMsg(reel), f)
+	drain()
+	if len(f.sent) != 1 || !strings.Contains(f.sent[0].msg, "already in Mealie") {
+		t.Fatalf("unexpected: %+v", f.sent)
+	}
+}
+
+func TestNoFramesWhenTheAIItselfIsBroken(t *testing.T) {
+	setup(t)
+	grabbed := videoTools(t)
+	a := &aiMealie{urlStatus: 400, aiStatus: 500} // AI provider down: pictures would fail too
+	a.serve(t)
+	if _, err := mealie.Import(reel); err == nil || len(*grabbed) != 0 {
+		t.Fatalf("no video should be downloaded when the AI import is broken: %v %v", err, *grabbed)
 	}
 }

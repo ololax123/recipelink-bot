@@ -160,7 +160,7 @@ func normURL(link string) string {
 	q := u.Query()
 	for k := range q {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "utm_") || lk == "igsh" || lk == "igshid" || lk == "si" || lk == "fbclid" {
+		if strings.HasPrefix(lk, "utm_") || lk == "igsh" || lk == "igshid" || lk == "img_index" || lk == "si" || lk == "fbclid" {
 			q.Del(k)
 		}
 	}
@@ -238,6 +238,9 @@ func process(j job) {
 		log.Printf("%s -> failed: %v", j.link, err)
 		forget(j.link) // posting it again retries
 		msg = PrefixNo + "Could not import " + j.link + "\n" + reason(err)
+	case rec.Existing:
+		log.Printf("%s -> already in Mealie: %s", j.link, rec.URL)
+		msg = PrefixOK + shorten(rec.Name) + "\n" + rec.URL + "\n(already in Mealie)"
 	case rec.Incomplete && rec.Ingredients > 0:
 		log.Printf("%s -> %s (ingredients but no steps)", j.link, rec.URL)
 		msg = PrefixNo + shorten(rec.Name) + "\nSaved with the ingredients, but no steps were found. Check it by hand:\n" + rec.URL

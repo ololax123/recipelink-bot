@@ -39,6 +39,7 @@ type Config struct {
 	MealieToken   string
 	IncludeTags   bool
 	AIFallback    bool
+	SkipExisting  bool
 	FrameFallback bool
 	Frames        int
 	Debug         bool
@@ -97,6 +98,7 @@ func loadConfig() Config {
 		MealieToken:   mealieToken(),
 		IncludeTags:   getenv("INCLUDE_TAGS", "0") == "1",
 		AIFallback:    getenv("AI_FALLBACK", "1") == "1",
+		SkipExisting:  getenv("SKIP_EXISTING", "1") == "1",
 		FrameFallback: getenv("FRAME_FALLBACK", "1") == "1",
 		Frames:        frameCount(),
 		Debug:         strings.EqualFold(getenv("LOG_LEVEL", "INFO"), "DEBUG"),

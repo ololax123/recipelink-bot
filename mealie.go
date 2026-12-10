@@ -96,6 +96,7 @@ type Recipe struct {
 	Incomplete  bool // Mealie saved something, but found no instructions
 	AI          bool // the normal importer failed, so Mealie's AI importer made this
 	Frames      bool // made from pictures grabbed out of the video
+	Existing    bool // was already in Mealie; nothing was imported
 	Ingredients int  // how many ingredient lines Mealie found
 }
 
@@ -157,6 +158,11 @@ func (m *mealieClient) Import(link string) (*Recipe, error) {
 	if err != nil {
 		return nil, fmt.Errorf("Mealie login: %w", err)
 	}
+	if cfg.SkipExisting {
+		if old := m.existing(group, link); old != nil {
+			return old, nil // no import and no AI call for a recipe Mealie already has
+		}
+	}
 	rec, err := m.importURL(group, link)
 	if !cfg.AIFallback || !worthAI(rec, err) {
 		return rec, err
@@ -174,7 +180,11 @@ func (m *mealieClient) Import(link string) (*Recipe, error) {
 		tried = append(tried, ai)
 	}
 
-	if cfg.FrameFallback && (aiErr != nil || ai.Incomplete) && haveVideoTools() {
+	// Frames only when the AI read the source and found too little. If the AI import
+	// itself is broken (provider down, out of credit) the pictures would fail the same
+	// way, after a pointless video download.
+	noSteps := (aiErr == nil && ai.Incomplete) || contentError(aiErr)
+	if cfg.FrameFallback && noSteps && haveVideoTools() {
 		log.Printf("%s -> AI found no steps, trying frames from the video", link)
 		if frames, ferr := grabFrames(link); ferr != nil {
 			log.Printf("%s -> no video frames: %v", link, ferr)
@@ -227,6 +237,47 @@ func worthAI(rec *Recipe, err error) bool {
 		return false
 	}
 	return he.Code != 401 && he.Code != 403 && he.Code != 429
+}
+
+// contentError: Mealie answered that it found no recipe (a 4xx), as opposed to
+// refusing the bot or failing itself.
+func contentError(err error) bool {
+	var he *httpError
+	return errors.As(err, &he) && he.Code >= 400 && he.Code < 500 && worthAI(nil, err)
+}
+
+// existing finds a complete recipe that was already made from this link, so that a
+// repost (after a restart, or after DEDUPE_TTL) costs one small lookup and not an
+// import with AI calls. An incomplete one does not count: posting the link again
+// is how a failed import is retried.
+func (m *mealieClient) existing(group, link string) *Recipe {
+	base := link
+	if i := strings.IndexAny(base, "?#"); i >= 0 {
+		base = base[:i]
+	}
+	if strings.ContainsAny(base, `"\`) {
+		return nil
+	}
+	q := url.Values{"perPage": {"20"}, "queryFilter": {`orgURL LIKE "` + strings.TrimRight(base, "/") + `%"`}}
+	var page struct {
+		Items []struct {
+			Slug   string `json:"slug"`
+			OrgURL string `json:"orgURL"`
+		} `json:"items"`
+	}
+	if err := doReq(httpClient, "GET", cfg.MealieURL+"/api/recipes?"+q.Encode(), m.headers(), nil, &page); err != nil {
+		return nil // the lookup is only a saving; import as usual
+	}
+	for _, it := range page.Items {
+		if it.Slug == "" || normURL(it.OrgURL) != normURL(link) {
+			continue
+		}
+		if r := m.describe(group, it.Slug); !r.Incomplete {
+			r.Existing = true
+			return r
+		}
+	}
+	return nil
 }
 
 func (m *mealieClient) importURL(group, link string) (*Recipe, error) {

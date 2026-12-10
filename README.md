@@ -53,6 +53,7 @@ and can read from the same signal-cli container.
 | `IMPORT_DELAY` | `20` | Seconds between two imports. Links are imported one at a time |
 | `DEDUPE_TTL` | `86400` | Seconds a link is remembered, so posting it twice makes one recipe. Kept in memory: a restart forgets it |
 | `IMPORT_OWN` | `1` | Also import links you send yourself (when the bot runs on your own number) |
+| `SKIP_EXISTING` | `1` | Before importing, ask Mealie whether it already has a complete recipe from this link, and reply with that one. Saves the import and its AI calls on reposts |
 | `AI_FALLBACK` | `1` | When the normal import fails or finds no recipe, try Mealie's AI import (step 2). Set `0` to turn off steps 2 and 3 (for example if Mealie has no AI provider) |
 | `FRAME_FALLBACK` | `1` | Step 3: when the AI import found no steps, download the video and give frames from it to the AI import. Set `0` to turn off |
 | `FRAMES` | `10` | How many frames to take from a video (1-30). More frames read more text but cost more AI time |
