@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"strings"
@@ -88,10 +90,13 @@ func errorDetail(b []byte) string {
 }
 
 type Recipe struct {
-	Slug       string
-	Name       string
-	URL        string
-	Incomplete bool // Mealie saved something, but found no instructions
+	Slug        string
+	Name        string
+	URL         string
+	Incomplete  bool // Mealie saved something, but found no instructions
+	AI          bool // the normal importer failed, so Mealie's AI importer made this
+	Frames      bool // made from pictures grabbed out of the video
+	Ingredients int  // how many ingredient lines Mealie found
 }
 
 type mealieClient struct {
@@ -137,12 +142,94 @@ func (m *mealieClient) group() (string, error) {
 	return m.groupSlug, nil
 }
 
-// Import asks Mealie to create a recipe from a link and reports what it made.
+// Import asks Mealie to create a recipe from a link and reports what it made. It
+// tries up to three things, stopping early only when the recipe has steps:
+//
+//  1. Mealie's normal importer;
+//  2. Mealie's AI import with the link (this also listens to a video);
+//  3. for videos, the AI import with frames grabbed from the downloaded video, which
+//     reads recipes that are only shown as text on the screen.
+//
+// The best result is kept and the bot's own weaker attempts are removed, so there is
+// one recipe, not several.
 func (m *mealieClient) Import(link string) (*Recipe, error) {
 	group, err := m.group()
 	if err != nil {
 		return nil, fmt.Errorf("Mealie login: %w", err)
 	}
+	rec, err := m.importURL(group, link)
+	if !cfg.AIFallback || !worthAI(rec, err) {
+		return rec, err
+	}
+	var tried []*Recipe
+	if rec != nil {
+		tried = append(tried, rec)
+	}
+
+	log.Printf("%s -> normal import found no recipe, trying AI", link)
+	ai, aiErr := m.importAI(group, link, nil)
+	if aiErr != nil {
+		log.Printf("%s -> AI import failed too: %v", link, aiErr)
+	} else {
+		tried = append(tried, ai)
+	}
+
+	if cfg.FrameFallback && (aiErr != nil || ai.Incomplete) && haveVideoTools() {
+		log.Printf("%s -> AI found no steps, trying frames from the video", link)
+		if frames, ferr := grabFrames(link); ferr != nil {
+			log.Printf("%s -> no video frames: %v", link, ferr)
+		} else if fr, e := m.importAI(group, link, frames); e != nil {
+			log.Printf("%s -> frame import failed: %v", link, e)
+		} else {
+			fr.Frames = true
+			tried = append(tried, fr)
+		}
+	}
+
+	best := pickBest(tried)
+	if best == nil {
+		return rec, err // report what the normal import said
+	}
+	for _, r := range tried {
+		if r != best && r.Slug != best.Slug {
+			m.deleteRecipe(r.Slug) // the bot's own weaker attempt, made moments ago
+		}
+	}
+	return best, nil
+}
+
+// pickBest prefers a recipe with steps, then the one with most ingredients; on a tie
+// the earlier attempt wins.
+func pickBest(rs []*Recipe) *Recipe {
+	var best *Recipe
+	bestScore := -1
+	for _, r := range rs {
+		score := r.Ingredients
+		if !r.Incomplete {
+			score += 1000
+		}
+		if score > bestScore {
+			best, bestScore = r, score
+		}
+	}
+	return best
+}
+
+// worthAI: the normal importer saved an empty recipe, or Mealie said it could not
+// read the source. Not worth trying when the token is refused, Mealie is rate
+// limiting or unreachable: the AI importer would fail the same way.
+func worthAI(rec *Recipe, err error) bool {
+	if err == nil {
+		return rec.Incomplete
+	}
+	var he *httpError
+	if !errors.As(err, &he) {
+		return false
+	}
+	return he.Code != 401 && he.Code != 403 && he.Code != 429
+}
+
+func (m *mealieClient) importURL(group, link string) (*Recipe, error) {
 	body, _ := json.Marshal(map[string]any{
 		"url": link, "includeTags": cfg.IncludeTags, "includeCategories": cfg.IncludeTags,
 	})
@@ -150,23 +237,62 @@ func (m *mealieClient) Import(link string) (*Recipe, error) {
 	if err := doReq(importClient, "POST", cfg.MealieURL+"/api/recipes/create/url", m.headers(), bytes.NewReader(body), &slug); err != nil {
 		return nil, err
 	}
-	r := &Recipe{Slug: slug, Name: slug, URL: cfg.MealieURL + "/g/" + url.PathEscape(group) + "/r/" + url.PathEscape(slug)}
+	return m.describe(group, slug), nil
+}
 
+// importAI is Mealie's "Import with AI": the link is read (a video is transcribed),
+// together with any pictures, and an AI model turns what it finds into a recipe.
+func (m *mealieClient) importAI(group, link string, images []frame) (*Recipe, error) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	w.WriteField("url", link)
+	w.WriteField("createNewOrganizers", fmt.Sprint(cfg.IncludeTags))
+	for _, f := range images {
+		part, err := w.CreateFormFile("images", f.Name)
+		if err != nil {
+			return nil, err
+		}
+		part.Write(f.Data)
+	}
+	w.Close()
+	h := m.headers()
+	h["Content-Type"] = w.FormDataContentType()
+	var slug string
+	if err := doReq(importClient, "POST", cfg.MealieURL+"/api/recipes/create/ai", h, &buf, &slug); err != nil {
+		return nil, err
+	}
+	r := m.describe(group, slug)
+	r.AI = true
+	return r, nil
+}
+
+// describe builds the Recipe for a slug, reading its name and whether it has any
+// instructions. If the details cannot be read the recipe still exists.
+func (m *mealieClient) describe(group, slug string) *Recipe {
+	r := &Recipe{Slug: slug, Name: slug, URL: cfg.MealieURL + "/g/" + url.PathEscape(group) + "/r/" + url.PathEscape(slug)}
 	var got struct {
-		Name               string `json:"name"`
+		Name               string            `json:"name"`
+		RecipeIngredient   []json.RawMessage `json:"recipeIngredient"`
 		RecipeInstructions []struct {
 			Text string `json:"text"`
 		} `json:"recipeInstructions"`
 	}
 	if err := doReq(httpClient, "GET", cfg.MealieURL+"/api/recipes/"+url.PathEscape(slug), m.headers(), nil, &got); err != nil {
-		return r, nil // imported; only the details are unknown
+		return r
 	}
 	if got.Name != "" {
 		r.Name = got.Name
 	}
+	r.Ingredients = len(got.RecipeIngredient)
 	ins := got.RecipeInstructions
 	r.Incomplete = len(ins) == 0 || (len(ins) == 1 && strings.EqualFold(strings.TrimSpace(ins[0].Text), noInstructions))
-	return r, nil
+	return r
+}
+
+func (m *mealieClient) deleteRecipe(slug string) {
+	if err := doReq(httpClient, "DELETE", cfg.MealieURL+"/api/recipes/"+url.PathEscape(slug), m.headers(), nil, nil); err != nil {
+		log.Printf("could not delete leftover recipe %s: %v", slug, err)
+	}
 }
 
 // importFn is a variable so tests can replace Mealie.
