@@ -160,7 +160,7 @@ func normURL(link string) string {
 	q := u.Query()
 	for k := range q {
 		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "utm_") || lk == "igsh" || lk == "igshid" || lk == "si" || lk == "fbclid" {
+		if strings.HasPrefix(lk, "utm_") || lk == "igsh" || lk == "igshid" || lk == "img_index" || lk == "si" || lk == "fbclid" {
 			q.Del(k)
 		}
 	}
@@ -238,12 +238,24 @@ func process(j job) {
 		log.Printf("%s -> failed: %v", j.link, err)
 		forget(j.link) // posting it again retries
 		msg = PrefixNo + "Could not import " + j.link + "\n" + reason(err)
+	case rec.Existing:
+		log.Printf("%s -> already in Mealie: %s", j.link, rec.URL)
+		msg = PrefixOK + shorten(rec.Name) + "\n" + rec.URL + "\n(already in Mealie)"
+	case rec.Incomplete && rec.Ingredients > 0:
+		log.Printf("%s -> %s (ingredients but no steps)", j.link, rec.URL)
+		msg = PrefixNo + shorten(rec.Name) + "\nSaved with the ingredients, but no steps were found. Check it by hand:\n" + rec.URL
 	case rec.Incomplete:
 		log.Printf("%s -> %s (no instructions found)", j.link, rec.URL)
 		msg = PrefixNo + "Saved, but Mealie found no recipe text. Check it by hand:\n" + rec.URL
 	default:
 		log.Printf("%s -> %s", j.link, rec.URL)
 		msg = PrefixOK + shorten(rec.Name) + "\n" + rec.URL
+		switch {
+		case rec.Frames:
+			msg += "\n(read from the video's pictures with AI, worth a quick check)"
+		case rec.AI:
+			msg += "\n(read with AI, worth a quick check)"
+		}
 	}
 	if err := j.t.Send(j.info, Marker+msg); err != nil {
 		log.Printf("send failed: %v", err)

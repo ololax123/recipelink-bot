@@ -8,12 +8,23 @@ quoting the message, with the link to the new recipe:
 > 🍽 Crispy smashed potatoes with whipped feta
 > https://mealie.example.com/g/home/r/crispy-smashed-potatoes
 
-If the import fails, or Mealie saved a page but found no recipe text in it, the
-reply says so instead.
+Each link goes through up to three steps and stops as soon as one gives a recipe
+with steps:
 
-The bot only delivers the link. Reading the page, downloading a video and
-using AI are all Mealie's job, so a link works here exactly as well as it does
-in Mealie's own "Import from URL".
+1. **Mealie's normal import** from the link.
+2. **Mealie's AI import** with the link. For a video this listens to what is said
+   in it (speech to text).
+3. **Pictures from the video.** If the AI found no steps, the bot downloads the
+   video with `yt-dlp`, grabs evenly spaced frames with `ffmpeg` and gives them to
+   Mealie's AI import. This reads recipes that are only shown as text on screen.
+
+The best result is kept, and the bot removes its own weaker attempts, so you get
+one recipe, not three. The reply says when AI or the video's pictures were used.
+If nothing works, it says what the normal import reported.
+
+Steps 2 and 3 need an AI provider set up in Mealie (`OPENAI_API_KEY` etc. on the
+Mealie container). Step 3 needs a model that can read pictures. Reading
+the pictures, like step 2, is Mealie's job: the bot only fetches the frames.
 
 Built the same way as [musiclink-bot](https://github.com/ololax123/musiclink-bot)
 and can read from the same signal-cli container.
@@ -42,6 +53,10 @@ and can read from the same signal-cli container.
 | `IMPORT_DELAY` | `20` | Seconds between two imports. Links are imported one at a time |
 | `DEDUPE_TTL` | `86400` | Seconds a link is remembered, so posting it twice makes one recipe. Kept in memory: a restart forgets it |
 | `IMPORT_OWN` | `1` | Also import links you send yourself (when the bot runs on your own number) |
+| `SKIP_EXISTING` | `1` | Before importing, ask Mealie whether it already has a complete recipe from this link, and reply with that one. Saves the import and its AI calls on reposts |
+| `AI_FALLBACK` | `1` | When the normal import fails or finds no recipe, try Mealie's AI import (step 2). Set `0` to turn off steps 2 and 3 (for example if Mealie has no AI provider) |
+| `FRAME_FALLBACK` | `1` | Step 3: when the AI import found no steps, download the video and give frames from it to the AI import. Set `0` to turn off |
+| `FRAMES` | `10` | How many frames to take from a video (1-30). More frames read more text but cost more AI time |
 | `INCLUDE_TAGS` | `0` | Let Mealie create tags and categories from the source |
 | `REPLY_AS_QUOTE` | `1` | Quote the original message |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail |
@@ -71,6 +86,15 @@ websocket listener gets every message.
    replies once per link.
 
 A failed import is forgotten straight away, so posting the link again retries it.
+The AI steps are not tried when Mealie refuses the token, rate-limits the bot
+or cannot be reached, since the AI import would fail the same way.
+
+**Video download limits:** videos over 10 minutes or 150 MB are skipped, and the
+download and frame step gives up after 4 minutes. `yt-dlp` comes from the Alpine
+package, and sites such as TikTok change often, so a download that stops working
+usually needs a newer image (rebuild or pull). The image is much bigger than the
+bot alone because of `ffmpeg`; use `FRAME_FALLBACK=0` and a build without it if
+you do not want that.
 
 ## GitHub build pipeline
 
@@ -79,8 +103,8 @@ A failed import is forgotten straight away, so posting the link again retries it
 1. **test** — `gofmt`, `go vet`, and `go test -race`: unit tests, the Mealie
    client against a fake Mealie, and end-to-end tests against a fake
    signal-cli-rest-api (websocket) and a fake `signal-cli daemon --tcp`
-2. **build** — static binary on a `scratch` image (just the binary + CA certs,
-   runs as non-root), for amd64, arm64 and arm/v7, pushed to GitHub Container
+2. **build** — static binary on an Alpine image (the binary, CA certs, `yt-dlp` and
+   `ffmpeg`; runs as non-root), for amd64, arm64 and arm/v7, pushed to GitHub Container
    Registry. Pull requests build but don't push.
 
 Tags: `latest` (main branch), `sha-abc1234` (every commit), and `1.2.3` / `1.2`
