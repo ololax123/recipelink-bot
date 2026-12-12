@@ -52,7 +52,10 @@ func setup(t *testing.T) (*fakeTransport, *[]string) {
 	t.Setenv("MEALIE_URL", food)
 	t.Setenv("MEALIE_TOKEN", "tok")
 	t.Setenv("IMPORT_DELAY", "0")
+	t.Setenv("PARSE_INGREDIENTS", "0") // tests that want it switch it on
 	cfg = loadConfig()
+	parseFn = func(string) (int, int, error) { return 0, 0, nil }
+	parseAllFn = func() (int, int, int, error) { return 0, 0, 0, nil }
 	seen.Lock()
 	seen.m = map[string]time.Time{}
 	seen.Unlock()

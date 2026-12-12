@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -208,7 +209,12 @@ type job struct {
 	link string
 	info *MsgInfo
 	t    Transport
+	all  bool // not a link: the "!parse" command, split the ingredients of every recipe
 }
+
+// CmdParseAll, alone in a message in an allowed chat, splits the ingredients of every
+// recipe already in Mealie (for those imported before the bot did this by itself).
+const CmdParseAll = "!parse"
 
 // One import at a time, with a pause in between: a burst of links must not hit the
 // source site (or the AI provider) all at once.
@@ -231,6 +237,11 @@ func worker(ctx context.Context) {
 }
 
 func process(j job) {
+	if j.all {
+		processAll(j)
+		return
+	}
+	split := cfg.ParseIngredients
 	rec, err := importFn(j.link)
 	var msg string
 	switch {
@@ -255,6 +266,50 @@ func process(j job) {
 			msg += "\n(read from the video's pictures with AI, worth a quick check)"
 		case rec.AI:
 			msg += "\n(read with AI, worth a quick check)"
+		}
+	}
+	if split && err == nil && !rec.Existing && !rec.Incomplete {
+		msg += ingredientsLine(rec.Slug)
+	}
+	if err := j.t.Send(j.info, Marker+msg); err != nil {
+		log.Printf("send failed: %v", err)
+	}
+}
+
+// ingredientsLine splits the new recipe's ingredients and returns what to add to the
+// reply: nothing when every line was split. A parser problem never hides the recipe.
+func ingredientsLine(slug string) string {
+	parsed, left, err := parseFn(slug)
+	switch {
+	case err != nil:
+		log.Printf("%s: ingredients not split: %v", slug, err)
+		return "\n(the ingredients were left as plain text: Mealie's parser failed)"
+	case left > 0:
+		log.Printf("%s: %d ingredients split, %d left as text", slug, parsed, left)
+		return "\n(" + leftText(left) + ")"
+	}
+	return ""
+}
+
+func leftText(n int) string {
+	if n == 1 {
+		return "1 ingredient was left as plain text"
+	}
+	return strconv.Itoa(n) + " ingredients were left as plain text"
+}
+
+func processAll(j job) {
+	recipes, lines, failed, err := parseAllFn()
+	var msg string
+	switch {
+	case err != nil:
+		log.Printf("%s failed: %v", CmdParseAll, err)
+		msg = PrefixNo + "Could not go through the recipes.\n" + reason(err)
+	default:
+		log.Printf("%s: %d ingredients split in %d recipes, %d recipes failed", CmdParseAll, lines, recipes, failed)
+		msg = PrefixOK + "Split " + strconv.Itoa(lines) + " ingredients in " + strconv.Itoa(recipes) + " recipes."
+		if failed > 0 {
+			msg += "\n" + strconv.Itoa(failed) + " recipes could not be done; see the bot's log."
 		}
 	}
 	if err := j.t.Send(j.info, Marker+msg); err != nil {
@@ -304,13 +359,21 @@ func handle(e *Envelope, t Transport) {
 		debugf("skipping bot message")
 		return
 	}
+	if strings.EqualFold(strings.TrimSpace(info.Text), CmdParseAll) {
+		select {
+		case queue <- job{info: info, t: t, all: true}:
+		default:
+			log.Printf("queue full, dropping %s", CmdParseAll)
+		}
+		return
+	}
 	for _, link := range findLinks(info.Text) {
 		if !claim(link) {
 			debugf("already seen %s", link)
 			continue
 		}
 		select {
-		case queue <- job{link, info, t}:
+		case queue <- job{link: link, info: info, t: t}:
 		default:
 			forget(link)
 			log.Printf("queue full, dropping %s", link)

@@ -58,6 +58,8 @@ and can read from the same signal-cli container.
 | `FRAME_FALLBACK` | `1` | Step 3: when the AI import found no steps, download the video and give frames from it to the AI import. Set `0` to turn off |
 | `FRAMES` | `10` | How many frames to take from a video (1-30). More frames read more text but cost more AI time |
 | `INCLUDE_TAGS` | `0` | Let Mealie create tags and categories from the source |
+| `PARSE_INGREDIENTS` | `1` | After an import, split each ingredient line into amount, unit, food and note with Mealie's parser, and create the foods and units Mealie doesn't have yet. `0` leaves the lines as text |
+| `INGREDIENT_PARSER` | `openai` | Which of Mealie's parsers to use: `openai` (needs an AI provider in Mealie), `nlp` or `brute` |
 | `REPLY_AS_QUOTE` | `1` | Quote the original message |
 | `LOG_LEVEL` | `INFO` | `DEBUG` for more detail |
 | `SIGNAL_BACKEND`, `SIGNAL_URL`, `SIGNAL_NUMBER`, `REST_RECEIVE`, `SIGNAL_HOST`, `SIGNAL_PORT` | | Same as musiclink-bot, see the table below |
@@ -95,6 +97,24 @@ package, and sites such as TikTok change often, so a download that stops working
 usually needs a newer image (rebuild or pull). The image is much bigger than the
 bot alone because of `ffmpeg`; use `FRAME_FALLBACK=0` and a build without it if
 you do not want that.
+
+## Ingredients
+
+Mealie imports every ingredient as one line of text ("432 g water, at 35°C"). After a
+successful import the bot asks Mealie's ingredient parser to split each line (amount 432,
+unit gram, food water, note "at 35°C") and saves that on the recipe.
+
+- Foods and units Mealie doesn't know are created. Seeding Mealie's own lists first
+  (Settings → Data Management → Seed) gives the parser more to match against, so fewer
+  near-duplicates appear.
+- A line the parser finds no food in stays as text, and the reply says how many did.
+- An amount given as a range keeps the range in the note ("(½–1)"), because Mealie stores
+  one number.
+- If the parser fails, the recipe stays as imported and the reply says so.
+
+For recipes that were imported earlier, send `!parse` alone in an allowed chat: the bot
+goes through every recipe in Mealie and splits what is still text. Lines that already
+have a food are skipped, so it is safe to send again.
 
 ## GitHub build pipeline
 
