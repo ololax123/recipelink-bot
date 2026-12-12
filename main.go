@@ -42,7 +42,10 @@ type Config struct {
 	SkipExisting  bool
 	FrameFallback bool
 	Frames        int
-	Debug         bool
+	// Split each imported ingredient line into amount, unit, food and note (parse.go)
+	ParseIngredients bool
+	IngredientParser string // Mealie's parser: openai, nlp or brute
+	Debug            bool
 }
 
 var cfg Config
@@ -83,25 +86,27 @@ func loadConfig() Config {
 		}
 	}
 	return Config{
-		Backend:       strings.ToLower(getenv("SIGNAL_BACKEND", "rest")),
-		SignalURL:     strings.TrimRight(getenv("SIGNAL_URL", "http://signal-cli-rest-api:8080"), "/"),
-		SignalNumber:  getenv("SIGNAL_NUMBER", ""),
-		RestReceive:   strings.ToLower(getenv("REST_RECEIVE", "ws")),
-		SignalHost:    getenv("SIGNAL_HOST", "signal-cli"),
-		SignalPort:    port,
-		AllowedChats:  allowed,
-		ImportOwn:     getenv("IMPORT_OWN", "1") == "1",
-		ReplyAsQuote:  getenv("REPLY_AS_QUOTE", "1") == "1",
-		DedupeTTL:     seconds("DEDUPE_TTL", "86400"),
-		ImportDelay:   seconds("IMPORT_DELAY", "20"),
-		MealieURL:     strings.TrimRight(getenv("MEALIE_URL", ""), "/"),
-		MealieToken:   mealieToken(),
-		IncludeTags:   getenv("INCLUDE_TAGS", "0") == "1",
-		AIFallback:    getenv("AI_FALLBACK", "1") == "1",
-		SkipExisting:  getenv("SKIP_EXISTING", "1") == "1",
-		FrameFallback: getenv("FRAME_FALLBACK", "1") == "1",
-		Frames:        frameCount(),
-		Debug:         strings.EqualFold(getenv("LOG_LEVEL", "INFO"), "DEBUG"),
+		Backend:          strings.ToLower(getenv("SIGNAL_BACKEND", "rest")),
+		SignalURL:        strings.TrimRight(getenv("SIGNAL_URL", "http://signal-cli-rest-api:8080"), "/"),
+		SignalNumber:     getenv("SIGNAL_NUMBER", ""),
+		RestReceive:      strings.ToLower(getenv("REST_RECEIVE", "ws")),
+		SignalHost:       getenv("SIGNAL_HOST", "signal-cli"),
+		SignalPort:       port,
+		AllowedChats:     allowed,
+		ImportOwn:        getenv("IMPORT_OWN", "1") == "1",
+		ReplyAsQuote:     getenv("REPLY_AS_QUOTE", "1") == "1",
+		DedupeTTL:        seconds("DEDUPE_TTL", "86400"),
+		ImportDelay:      seconds("IMPORT_DELAY", "20"),
+		MealieURL:        strings.TrimRight(getenv("MEALIE_URL", ""), "/"),
+		MealieToken:      mealieToken(),
+		IncludeTags:      getenv("INCLUDE_TAGS", "0") == "1",
+		AIFallback:       getenv("AI_FALLBACK", "1") == "1",
+		SkipExisting:     getenv("SKIP_EXISTING", "1") == "1",
+		FrameFallback:    getenv("FRAME_FALLBACK", "1") == "1",
+		Frames:           frameCount(),
+		ParseIngredients: getenv("PARSE_INGREDIENTS", "1") == "1",
+		IngredientParser: strings.ToLower(getenv("INGREDIENT_PARSER", "openai")),
+		Debug:            strings.EqualFold(getenv("LOG_LEVEL", "INFO"), "DEBUG"),
 	}
 }
 
